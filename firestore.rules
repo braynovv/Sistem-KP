@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ── Helper functions ──────────────────────────────────────────────────────
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function getUserRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    
+    function isMahasiswa() {
+      return isAuthenticated() && getUserRole() == 'MAHASISWA';
+    }
+    
+    function isTendik() {
+      return isAuthenticated() && getUserRole() == 'TENDIK';
+    }
+    
+    function isKoordinator() {
+      return isAuthenticated() && getUserRole() == 'KOORDINATOR';
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && getUserRole() == 'ADMIN';
+    }
+    
+    function isDosen() {
+      return isAuthenticated() && (getUserRole() == 'DOSEN' || getUserRole() == 'KOORDINATOR');
+    }
+    
+    // ── users collection ──────────────────────────────────────────────────────
+    
+    match /users/{userId} {
+      // Any authenticated user can read their own profile
+      allow read: if isAuthenticated() && request.auth.uid == userId;
+      
+      // Admin can read all user profiles
+      allow read: if isAdmin();
+      
+      // Tendik and Koordinator can read user profiles (to display names)
+      allow read: if isTendik() || isKoordinator();
+      
+      // User can update their own profile (FCM token, foto profil)
+      allow update: if isAuthenticated() && request.auth.uid == userId;
+      
+      // Admin can create and update user profiles (but not password — that's Firebase Auth)
+      allow create, update: if isAdmin();
+      
+      // No one can delete user documents (soft delete via aktif=false)
+      allow delete: if false;
+    }
+    
+    // ── permohonan_kp collection ──────────────────────────────────────────────
+    
+    match /permohonan_kp/{permohonanId} {
+      // Mahasiswa can read/create their own permohonan
+      allow read: if isAuthenticated() && (
+        isMahasiswa() && resource.data.mahasiswaId == request.auth.uid
+      );
+      allow create: if isMahasiswa() && request.resource.data.mahasiswaId == request.auth.uid;
+      
+      // Tendik can read all permohonan and update status/verifikator fields
+      allow read: if isTendik();
+      allow update: if isTendik() && (
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'tendikVerifikatorId', 'updatedAt'])
+      );
+      
+      // Koordinator can read SAH permohonan and write plotting fields
+      allow read: if isKoordinator();
+      allow update: if isKoordinator() && (
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['dosbingUtamaId', 'dosbingPendampingId', 'plottedAt', 
+                    'koordinatorPlottingId', 'status', 'updatedAt'])
+      );
+      
+      // Admin can read all
+      allow read: if isAdmin();
+      
+      // ── berkas subcollection ────────────────────────────────────────────────
+      
+      match /berkas/{berkasId} {
+        // Mahasiswa can read/write their own berkas
+        allow read, write: if isMahasiswa() && 
+          get(/databases/$(database)/documents/permohonan_kp/$(permohonanId)).data.mahasiswaId == request.auth.uid;
+        
+        // Tendik can read all berkas and update status fields
+        allow read: if isTendik();
+        allow update: if isTendik() && (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['statusVerifikasi', 'catatanRevisi', 'verifiedBy', 'verifiedAt'])
+        );
+        
+        // Koordinator can read berkas
+        allow read: if isKoordinator();
+        
+        // Admin can read all
+        allow read: if isAdmin();
+      }
+    }
+    
+    // ── notifikasi collection ─────────────────────────────────────────────────
+    
+    match /notifikasi/{notifikasiId} {
+      // User can read their own notifications
+      allow read: if isAuthenticated() && resource.data.penerimaUserId == request.auth.uid;
+      
+      // User can only update isRead field on their own notifications
+      allow update: if isAuthenticated() && 
+        resource.data.penerimaUserId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+      
+      // Cloud Functions write new notifications (no client create/delete)
+      allow create, delete: if false;
+    }
+    
+    // ── Deny all other access ─────────────────────────────────────────────────
+    
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
